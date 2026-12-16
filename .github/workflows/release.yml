@@ -188,14 +188,39 @@ jobs:
       - name: Sync Capacitor
         run: npx cap sync android
 
-      - name: Build debug APK
-        run: cd android && ./gradlew assembleDebug --no-daemon
+      # A release build needs the signing keystore. Without it the job falls back
+      # to the debug build it has always produced.
+      - name: Build APK
+        env:
+          HAVE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          cd android
+          if [ "$HAVE_KEYSTORE" = "true" ] && ./gradlew assembleRelease --no-daemon; then
+            echo "APK_VARIANT=release" >> "$GITHUB_ENV"
+          else
+            if [ "$HAVE_KEYSTORE" = "true" ]; then
+              echo "::warning::assembleRelease failed; shipping the debug variant, signed with the release key."
+            fi
+            ./gradlew assembleDebug --no-daemon
+            echo "APK_VARIANT=debug" >> "$GITHUB_ENV"
+          fi
+
+      - name: Sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          apk="$(find "android/app/build/outputs/apk/$APK_VARIANT" -name '*.apk' | head -n 1)"
+          name="$(basename "$apk" | sed 's/-unsigned//')"
+          bash "$GITHUB_WORKSPACE/.github/scripts/sign-android-apk.sh" "$apk" "$GITHUB_WORKSPACE/signed-apk/$name"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          path: signed-apk/*.apk
 
   # ───────── iOS build (unsigned .ipa — sideload/developer use only) ─────────
   build-ios:
